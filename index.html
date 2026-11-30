@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DevisPilot — Abidjan</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f6fa; color: #172033; font: 16px Arial, sans-serif; }
+    main { max-width: 850px; margin: auto; padding: 24px; }
+    h1 { margin-bottom: 6px; }
+    .panel, .card { background: white; border-radius: 12px; padding: 18px; margin: 14px 0; box-shadow: 0 2px 12px #17203312; }
+    form, .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .stats { grid-template-columns: repeat(3, 1fr); }
+    .stats strong { display: block; margin-top: 8px; font-size: 22px; }
+    label { display: grid; gap: 6px; }
+    input, select, button, .link { font: inherit; padding: 10px; border-radius: 8px; }
+    input, select { width: 100%; border: 1px solid #cbd3df; background: white; }
+    button, .link { border: 0; background: #116149; color: white; cursor: pointer; text-decoration: none; }
+    button.secondary { background: #e8edf4; color: #172033; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .actions select { width: auto; }
+    .card { overflow-wrap: anywhere; }
+    .card h3 { margin-top: 0; }
+    @media (max-width: 600px) {
+      form, .stats { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>DevisPilot · Abidjan</h1>
+  <p>Suivez vos devis et préparez vos relances. L'envoi WhatsApp reste manuel.</p>
+
+  <section class="panel">
+    <h2>Ajouter un devis</h2>
+    <form id="form">
+      <label>Nom du client
+        <input name="client" maxlength="100" required>
+      </label>
+      <label>Numéro WhatsApp ivoirien
+        <input name="phone" type="tel" placeholder="10 chiffres ou +225…" required>
+      </label>
+      <label>Objet du devis
+        <input name="subject" maxlength="120" required>
+      </label>
+      <label>Montant en FCFA
+        <input name="amount" type="number" min="1" step="1" required>
+      </label>
+      <label>Date de relance
+        <input name="followUp" type="date" required>
+      </label>
+      <button type="submit">Ajouter le devis</button>
+    </form>
+  </section>
+
+  <section class="stats" aria-label="Indicateurs">
+    <div class="panel">En attente <strong id="waiting">0</strong></div>
+    <div class="panel">À relancer <strong id="due">0</strong></div>
+    <div class="panel">Montant des devis signés <strong id="signed">0 FCFA</strong></div>
+  </section>
+
+  <h2>Mes devis</h2>
+  <p id="empty">Aucun devis pour le moment.</p>
+  <div id="list"></div>
+</main>
+
+<script>
+  const KEY = "devispilot-abidjan-v1";
+  const $ = id => document.getElementById(id);
+  const format = new Intl.NumberFormat("fr-FR");
+  const iso = date =>
+    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+  let quotes = [];
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) || "[]");
+    quotes = Array.isArray(saved) ? saved : [];
+  } catch {
+    quotes = [];
+  }
+
+  function defaultDate() {
+    const date = new Date();
+    date.setDate(date.getDate() + 3);
+    $("form").elements.followUp.value = iso(date);
+  }
+
+  function save() {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(quotes));
+    } catch {
+      alert("Impossible de sauvegarder sur ce navigateur.");
+    }
+    render();
+  }
+
+  function render() {
+    const today = iso(new Date());
+    const pending = quotes.filter(q => q.status === "attente");
+
+    $("waiting").textContent = pending.length;
+    $("due").textContent = pending.filter(q => q.followUp <= today).length;
+    $("signed").textContent =
+      format.format(
+        quotes.filter(q => q.status === "signe")
+          .reduce((total, q) => total + Number(q.amount), 0)
+      ) + " FCFA";
+
+    const list = $("list");
+    list.replaceChildren();
+    $("empty").hidden = quotes.length > 0;
+
+    for (const q of [...quotes].sort((a, b) => a.followUp.localeCompare(b.followUp))) {
+      const card = document.createElement("article");
+      card.className = "card";
+
+      const title = document.createElement("h3");
+      title.textContent = `${q.client} — ${q.subject}`;
+
+      const details = document.createElement("p");
+      details.textContent =
+        `${format.format(q.amount)} FCFA · Relance le ${q.followUp}` +
+        (q.status === "attente" && q.followUp <= today ? " · À relancer" : "");
+
+      const actions = document.createElement("div");
+      actions.className = "actions";
+
+      const status = document.createElement("select");
+      status.setAttribute("aria-label", `Statut du devis de ${q.client}`);
+      for (const [value, label] of [
+        ["attente", "En attente"], ["signe", "Signé"], ["perdu", "Perdu"]
+      ]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        option.selected = q.status === value;
+        status.append(option);
+      }
+      status.onchange = () => {
+        q.status = status.value;
+        save();
+      };
+      actions.append(status);
+
+      if (q.status === "attente") {
+        const message =
+          `Bonjour ${q.client}, je reviens vers vous concernant le devis ` +
+          `« ${q.subject} » de ${format.format(q.amount)} FCFA. ` +
+          `Avez-vous eu le temps de l'étudier ? Merci.`;
+
+        const whatsapp = document.createElement("a");
+        whatsapp.className = "link";
+        whatsapp.textContent = "Préparer sur WhatsApp";
+        whatsapp.href = `https://wa.me/${q.phone}?text=${encodeURIComponent(message)}`;
+        whatsapp.target = "_blank";
+        whatsapp.rel = "noopener noreferrer";
+        actions.append(whatsapp);
+
+        const reminded = document.createElement("button");
+        reminded.type = "button";
+        reminded.className = "secondary";
+        reminded.textContent = "Relance faite (+7 jours)";
+        reminded.onclick = () => {
+          const next = new Date();
+          next.setDate(next.getDate() + 7);
+          q.followUp = iso(next);
+          save();
+        };
+        actions.append(reminded);
+      }
+
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "secondary";
+      remove.textContent = "Supprimer";
+      remove.onclick = () => {
+        if (confirm("Supprimer ce devis ?")) {
+          quotes = quotes.filter(item => item.id !== q.id);
+          save();
+        }
+      };
+      actions.append(remove);
+
+      card.append(title, details, actions);
+      list.append(card);
+    }
+  }
+
+  $("form").addEventListener("submit", event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+
+    let phone = String(data.get("phone") || "").replace(/\D/g, "");
+    if (phone.length === 10) phone = "225" + phone;
+    if (!/^225\d{10}$/.test(phone)) {
+      alert("Saisis 10 chiffres ivoiriens, ou +225 suivi des 10 chiffres.");
+      return;
+    }
+
+    const amount = Number(data.get("amount"));
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      alert("Saisis un montant valide.");
+      return;
+    }
+
+    quotes.push({
+      id: `${Date.now()}-${Math.random()}`,
+      client: String(data.get("client")).trim(),
+      phone,
+      subject: String(data.get("subject")).trim(),
+      amount,
+      followUp: String(data.get("followUp")),
+      status: "attente"
+    });
+
+    save();
+    event.currentTarget.reset();
+    defaultDate();
+  });
+
+  defaultDate();
+  render();
+</script>
+</body>
+</html>
